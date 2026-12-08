@@ -367,6 +367,125 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------- custody（次日托管账） ----------------
+
+def _custody(args: argparse.Namespace):
+    from .custody import CustodyStore
+    return CustodyStore(_store(args))
+
+
+def cmd_custody_demo(args: argparse.Namespace) -> int:
+    from .custody_demo import run_custody_demo
+    summary = run_custody_demo(args.root, fresh=not args.no_fresh)
+    print("\n[cli] custody-demo 完成；失败断言数 =", len(summary.get("checks_failed", [])))
+    return 0 if not summary.get("checks_failed") else 1
+
+
+def cmd_custody_account_open(args: argparse.Namespace) -> int:
+    from .custody import create_custody_account
+    cs = _custody(args)
+    acct = create_custody_account(cs, args.id, available=args.available,
+                                  min_piece=args.min_piece, note=args.note or "")
+    print(f"托管账户已开立 {acct['account_id']}：可用 {acct['capacity']['available_text']}，"
+          f"最小片 {acct['capacity']['min_piece_text']}")
+    return 0
+
+
+def cmd_custody_account_capacity(args: argparse.Namespace) -> int:
+    from .custody import update_capacity
+    cs = _custody(args)
+    acct = update_capacity(cs, args.id, available=args.available, min_piece=args.min_piece,
+                           note=args.note or "CLI 调整承接能力")
+    print(f"承接能力已更新 {acct['account_id']}：可用 {acct['capacity']['available_text']}，"
+          f"最小片 {acct['capacity']['min_piece_text']}，免费仓位 {acct['free_after_returns_text']}")
+    return 0
+
+
+def cmd_custody_handover(args: argparse.Namespace) -> int:
+    from .custody import hand_over_legacy
+    cs = _custody(args)
+    acct = hand_over_legacy(cs, args.id, args.receipt, args.lots, note=args.note or "")
+    held = [h for h in acct["handed_over"] if h["receipt_id"] == args.receipt][0]
+    print(f"已交接原份额：账户 {args.id} <- 回单 {args.receipt} {held['lots_text']} 手（{held['status']}）")
+    return 0
+
+
+def cmd_custody_exit(args: argparse.Namespace) -> int:
+    from .custody import exit_with_legacy
+    cs = _custody(args)
+    ex = exit_with_legacy(cs, args.id, args.receipt, note=args.note or "CLI 退出单")
+    print(f"退出单 {ex['exit_id']}：用原回单 {ex['source_receipt']['receipt_id']} "
+          f"退回 {ex['returned_lots_text']} 手；免费仓位 {ex['free_after_returns_text']}")
+    return 0
+
+
+def cmd_custody_voucher_issue(args: argparse.Namespace) -> int:
+    from .custody import build_voucher_source, issue_voucher
+    cs = _custody(args)
+    src = build_voucher_source(cs.store, args.receipt)
+    v = issue_voucher(cs, args.series, src, note=args.note or "")
+    print(f"次日凭据 {v['voucher_id']}（{v['series_id']} v{v['version']}）{v['status']}："
+          f"回单 {v['source']['receipt_id']} E={v['x_exposure']} 仍需承接 {v['remaining_text']}")
+    return 0
+
+
+def cmd_custody_voucher_revise(args: argparse.Namespace) -> int:
+    from .custody import build_voucher_source, revise_voucher
+    cs = _custody(args)
+    prior = cs.load_voucher(args.voucher)
+    src = build_voucher_source(cs.store, args.receipt)
+    v = revise_voucher(cs, prior, src, note=args.note or "")
+    print(f"修订凭据 {v['voucher_id']} v{v['version']} supersedes {v['supersedes']}："
+          f"仍需承接 {v['remaining_text']}（{v['status']}）；旧凭据保持不变")
+    return 0
+
+
+def cmd_custody_allocate(args: argparse.Namespace) -> int:
+    from fractions import Fraction
+    from .custody import Party, allocate, PATH_EARLY, PATH_RESERVE
+    cs = _custody(args)
+    voucher = cs.load_voucher(args.voucher)
+    jia = Party(party_id="甲", integer_due=Fraction(args.jia_integer),
+                guaranteed=Fraction(args.jia_guaranteed))
+    yi = Party(party_id="乙", tail_due=Fraction(args.yi_tail))
+    path = PATH_RESERVE if args.path == "reserve" else PATH_EARLY
+    ledger = allocate(cs, args.id, voucher, jia, yi, path=path)
+    print(f"次日账 v{ledger['version']}（{ledger['path_label']}）账户 {args.id} 凭据 {args.voucher}")
+    for ln in ledger["lines"]:
+        print(f"  {ln['line_id']} {ln['party_id']} {ln['status']} 数量={ln['quantity_text']} "
+              f"班={ln.get('shift')} — {ln['detail']}")
+    print(f"已办 {ledger['done_count']} 行 / 等待 {ledger['waiting_count']} 行；"
+          f"等待户 {ledger['waiting_parties']}；备用仓位 {ledger['reusable_spare']['text']} "
+          f"可再给他人={ledger['reusable_spare']['can_give_others']}")
+    return 0
+
+
+def cmd_custody_show(args: argparse.Namespace) -> int:
+    cs = _custody(args)
+    print("=== 次日凭据 ===")
+    for v in cs.list_vouchers():
+        print(f"  {v['voucher_id']} {v['series_id']} v{v['version']} sup={v.get('supersedes')} "
+              f"{v['status']} 仍需承接={v['remaining_text']} 回单={v['source']['receipt_id']} E={v['x_exposure']}")
+    print("=== 托管账户 ===")
+    for a in cs.list_accounts():
+        print(f"  {a['account_id']} 可用={a['capacity']['available_text']} "
+              f"最小片={a['capacity']['min_piece_text']} 已退={a['returned_lots_text']} "
+              f"免费仓位={a['free_after_returns_text']}")
+        for h in a["handed_over"]:
+            print(f"      交接 回单={h['receipt_id']} {h['lots_text']} 手 状态={h['status']}")
+    print("=== 退出单 ===")
+    for e in cs.list_exits():
+        print(f"  {e['exit_id']} 回单={e['source_receipt']['receipt_id']} 退回={e['returned_lots_text']}")
+    ledger = cs.load_ledger()
+    if ledger:
+        print("=== 次日账 ===")
+        print(f"  v{ledger['version']} 路径={ledger['path_label']} 已办={ledger['done_count']} "
+              f"等待={ledger['waiting_count']} 等待户={ledger['waiting_parties']}")
+        for ln in ledger["lines"]:
+            print(f"    {ln['line_id']} {ln['party_id']} {ln['status']} {ln['quantity_text']} — {ln['detail']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hedgebook", description="本地异步行情研究簿与纸面套保席")
     p.add_argument("--root", default=os.environ.get("HEDGEBOOK_ROOT", DEFAULT_ROOT), help="工作区根目录")
@@ -381,6 +500,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_selftest)
 
     sp = sub.add_parser("init", help="初始化工作区")
+    sp.add_argument("--root", default=DEFAULT_ROOT)
     sp.set_defaults(func=cmd_init)
 
     pr = sub.add_parser("research", help="研究席")
@@ -462,6 +582,56 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--port", type=int, default=8765)
     sp.add_argument("--root", default=DEFAULT_ROOT)
     sp.set_defaults(func=cmd_serve)
+
+    # ---------- 次日托管账 ----------
+    sp = sub.add_parser("custody-demo", help="次日托管端到端剧本（半格风险->凭据->退出->甲乙分配）")
+    sp.add_argument("--root", default=os.path.join(DEMO_ROOT, "..", "custody_demo"))
+    sp.add_argument("--no-fresh", action="store_true")
+    sp.set_defaults(func=cmd_custody_demo)
+
+    csp = sub.add_parser("custody", help="次日托管账")
+    csub = csp.add_subparsers(dest="custody_cmd", required=True)
+
+    q = csub.add_parser("account-open", help="托管侧独立开立承接账户（可用仓位/最小片）")
+    q.add_argument("--id", required=True); q.add_argument("--available", required=True)
+    q.add_argument("--min-piece", required=True); q.add_argument("--note", default="")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_account_open)
+
+    q = csub.add_parser("capacity", help="托管侧独立改承接能力（不碰研究表/凭据）")
+    q.add_argument("--id", required=True); q.add_argument("--available", default=None)
+    q.add_argument("--min-piece", default=None); q.add_argument("--note", default="")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_account_capacity)
+
+    q = csub.add_parser("handover", help="登记已交接原份额（引用原已成交旧仓回单）")
+    q.add_argument("--id", required=True); q.add_argument("--receipt", required=True)
+    q.add_argument("--lots", required=True); q.add_argument("--note", default="")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_handover)
+
+    q = csub.add_parser("exit", help="用原回单完成退出单，真正退回已完成份额")
+    q.add_argument("--id", required=True); q.add_argument("--receipt", required=True)
+    q.add_argument("--note", default="")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_exit)
+
+    q = csub.add_parser("voucher", help="结算研究侧出次日凭据（成交号/暴露/仍需承接）")
+    q.add_argument("--receipt", required=True); q.add_argument("--series", required=True)
+    q.add_argument("--note", default="")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_voucher_issue)
+
+    q = csub.add_parser("revise", help="合法价差修订后另发新版凭据（旧凭据不动）")
+    q.add_argument("--voucher", required=True); q.add_argument("--receipt", required=True)
+    q.add_argument("--note", default="")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_voucher_revise)
+
+    q = csub.add_parser("allocate", help="甲乙合同分配（甲整数今日交、乙尾差两班任交）")
+    q.add_argument("--id", required=True); q.add_argument("--voucher", required=True)
+    q.add_argument("--path", choices=["early", "reserve"], default="early")
+    q.add_argument("--jia-integer", required=True, help="甲整数额（如 1/2）")
+    q.add_argument("--jia-guaranteed", default="0", help="甲无论如何可领的保底仓位")
+    q.add_argument("--yi-tail", required=True, help="乙尾差（如 1/2，两班任交）")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_allocate)
+
+    q = csub.add_parser("show", help="凭据/账户/退出单/次日账总览")
+    q.add_argument("--root", default=DEFAULT_ROOT); q.set_defaults(func=cmd_custody_show)
 
     return p
 

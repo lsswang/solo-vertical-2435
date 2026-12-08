@@ -18,6 +18,7 @@ LESSON_DAY_ID = "LESSON-4BEAT"
 FULL_DAY_ID = "FULL-OVERLAP-REV"
 BAD_NO_CLOSE_ID = "BAD-NO-CLOSE"
 BAD_GAP_ID = "BAD-GAP"
+CUSTODY_DAY_ID = "CUSTODY-NEXT-DAY"
 
 
 def _q(contract: str, day: str, t: int, price: int | float, rev: int, seq: int, note: str = "") -> Quote:
@@ -122,8 +123,62 @@ def bad_gap_day() -> DayTape:
     )
 
 
+def custody_day() -> DayTape:
+    """盘后次日托管演练日：两条复合合约 X、Y 还原盘后风险。
+
+    R1：X (0,2] 跳 +1；Y (0,2] 只跳半格 +0.5 —— 合法合成行情（小数价差不得被压成零）。
+        C=1×0.5=0.5，S=0.5²=0.25；E=2 -> 目标 = 0.5/0.25×2 = 4 手卖。
+    R2：研究侧独立的合法价差修订，Y 收盘 20.5 -> 21（半格->整格，ΔY=+1）：
+        C=1，S=1；目标 = 1/1×2 = 2 手卖。同一席位此前已卖 4 手，
+        真实余量变为 2 − 4 = −2（即净卖超出新目标 2 手，次日需承接买回 2 手）。
+    """
+    from .domain import ContractTape
+    d = CUSTODY_DAY_ID
+    x = [
+        _q("X", d, 0, 10, 1, 1),
+        _q("X", d, 2, 11, 1, 2),
+    ]
+    y = [
+        _q("Y", d, 0, 20, 1, 3),
+        _q("Y", d, 2, 20.5, 1, 4, "R1：只变半格 +0.5（合法合成行情）"),
+        # 次日修订号 R2：合法价差改到整格
+        _q("Y", d, 2, 21, 2, 5, "R2：合法价差修订 20.5->21（ΔY +0.5 -> +1）"),
+    ]
+    return DayTape(
+        day_id=d,
+        name="次日托管·两复合合约盘后风险（Y 半格合法行情 + R2 整格修订）",
+        open_t=0,
+        close_t=2,
+        contracts={"X": ContractTape("X", x), "Y": ContractTape("Y", y)},
+        flags=[],
+        note="盘终纸面对冲差半格：R1 半格仍合法；R2 独立修订致真实余量变化。",
+    )
+
+
+def custody_seat_state() -> dict[str, Any]:
+    """托管演练席位：X 暴露 2 份；簿内只放 3 手买档，使首笔目标 4 手只能成交 3、留尾差。"""
+    return {
+        "seat_id": "custody",
+        "name": "次日托管纸面套保席（半格盘后风险）",
+        "x_exposure": 2,
+        "net_sold": 0,
+        "limits": {"min_net_sold": -20, "max_net_sold": 50},
+        "book": {
+            "bids": [
+                {"price": 21.0, "size": 3, "seq": 1},
+            ],
+            "asks": [
+                {"price": 21.5, "size": 4, "seq": 1},
+            ],
+        },
+        "created_at": None,
+        "updated_at": None,
+        "note": "半格演练：对手只收 3 手，目标 4 手 -> 留 1 手尾差进次日托管。",
+    }
+
+
 def all_days() -> list[DayTape]:
-    return [lesson_day(), full_day(), bad_no_close_day(), bad_gap_day()]
+    return [lesson_day(), full_day(), bad_no_close_day(), bad_gap_day(), custody_day()]
 
 
 def band_snapshot(day: DayTape, revision: int) -> dict[str, Any]:

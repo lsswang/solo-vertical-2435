@@ -6,9 +6,12 @@
 全程可逐项回溯到具体两段行情。
 
 - 语言/运行：Python 3.11（仅标准库，无需 pip 安装）
-- 一键复现：`bash /workspace/run_demo.sh`（先跑 18 项测试，再跑完整剧本，最后查回回单）
+- 一键复现：`bash /workspace/run_demo.sh`（先跑 33 项测试，再跑完整剧本，最后查回回单）
 - 端到端剧本工作区：`/workspace/hedgebook_demo/`（每次 `demo` 默认重建）
+- 次日托管剧本：`python3 -m hedgebook.cli custody-demo --root <dir>`（半格修复 + 凭据 + 退出 + 甲乙分配）
 - 测试：`python3 -m unittest discover -s tests -v` 或 `python3 -m hedgebook.cli selftest`
+- 半格（小数）价差：`target_for_exposure` 全程用 `Fraction` 精确表示，`int()` 截断“小数压成零”
+  的丢单缺陷已修复（`known_issues/decimal_lots.py` 转绿，详见 `CUSTODY_RESULT.md`）
 
 ---
 
@@ -158,12 +161,37 @@ python3 -m hedgebook.cli serve --root /workspace/hedgebook_demo --port 8765
 | `hedgebook/archive.py` | 工作区存储、事件流、ID、闸门、价带/对照表归档与桌面投递、回单/订单/作业/席位 |
 | `hedgebook/hedge.py` | 目标换算、字典序优化、整手档顺序扫单、回单主体与挂起订单完成 |
 | `hedgebook/kernel.py` | asyncio 研究计算队列、闸门挂起/恢复排空、同步排空 |
-| `hedgebook/fixtures.py` | 四拍教案、整日带、两个反面日、席位簿与教案三情形 |
+| `hedgebook/fixtures.py` | 四拍教案、整日带、两个反面日、次日托管半格日、席位簿与教案三情形 |
 | `hedgebook/demo.py` | 端到端剧本（含全部断言与 `DEMO_REPORT.md`） |
-| `hedgebook/cli.py` / `web.py` | 命令行 / 本地只读看板 |
+| `hedgebook/custody.py` | 次日托管账：不可变凭据 SH、托管账户/能力、原仓退出单 EX、甲乙两路分配与版本化次日账 |
+| `hedgebook/custody_demo.py` | 次日托管端到端剧本（半格修复演练 + `CUSTODY_REPORT.md`） |
+| `hedgebook/cli.py` / `web.py` | 命令行（含 `custody`/`custody-demo` 子命令）/ 本地只读看板 |
 | `tests/test_hedgebook.py` | 18 项测试（黄金数字、接头排除、末条规则、拒补价、优化器边界、不可变回单、完整 demo、Web API） |
+| `tests/test_custody.py` | 15 项测试（半格修复回归、凭据三要素/修订链、退出退回、能力独立、甲乙守恒与两路分配、custody demo） |
 
-## 8. 设计边界
+## 8. 次日托管账（半格盘后风险 → 次日凭据 → 退出 → 甲乙分配）
+
+两套账本彼此独立，顺序对应交接口径；数量全程 `Fraction` 精确，半格半手不丢精度。
+
+- **结算研究侧 → 次日凭据 `SH-xxxx`（不可变）**：从回单还原三要素——成交号（回单/订单）、
+  X 暴露量 E、仍需承接 `remaining = 目标 − 成交后净卖`，内嵌引用表 sha256。合法价差修订导致
+  真实余量变化时**另发新版本**（`supersedes` 链），旧凭据不动。
+- **托管账 → 账户 / 退出单 / 次日账**：独立决定可用仓位、最小片、已交接原份额；接件后用
+  **原已成交旧仓回单**完成退出单 `EX-xxxx`，真正退回已完成份额并释放免费仓位；承接能力
+  （可用/最小片）可在同一凭据期间独立调整，不碰研究表。
+- **甲乙合同分配（两路都实现）**：甲整数额今日必交（DONE，含无论如何可领保底）；乙尾差
+  早/晚任一班交付。`--path early` 早退整数、尾差等配对（备用仓位可再给他人）；
+  `--path reserve` 预留相容仓位后成组交换（预留冻结、交换前不得另给他人）。守恒强校验：
+  甲整数 + 乙尾差 = 凭据余量。完整结论见 `CUSTODY_RESULT.md`。
+
+```bash
+python3 -m hedgebook.cli custody-demo --root /workspace/custody_demo
+python3 -m hedgebook.cli custody show --root <root>
+python3 -m hedgebook.cli custody allocate --id pool --voucher SH-0001 \
+    --path early --jia-integer 1/2 --jia-guaranteed 1/2 --yi-tail 1/2 --root <root>
+```
+
+## 9. 设计边界
 
 - 这是**纸面研究/套保演练席**：订单簿为本地模拟量价档，不连接任何真实交易接口。
 - 系统不做任何插值/臆造补价；不可用日只记录拒绝。

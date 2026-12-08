@@ -304,10 +304,15 @@ def table_from_band(band: dict[str, Any], *, published_at: str | None = None) ->
 
 
 def target_for_exposure(table: dict[str, Any], exposure: int) -> Fraction | None:
-    """套保席目标：共同变动量 / Y 平方和 × X 暴露份数。分母 0 -> None（无标尺）。"""
+    """套保席目标：共同变动量 / Y 平方和 × X 暴露份数。分母 0 -> None（无标尺）。
+
+    价格允许半格（小数）变动：C/S 可能是 0.5、0.25 这类分数，绝不能用 int()
+    截断成 0（“小数压成零”会把合法合成行情误判，甚至抛 Fraction(0,0) 丢单）。
+    统一经 Fraction 精确表示；整数口径与原黄金结果完全一致。
+    """
     if table["denominator_zero"] or table["y_ss"] == 0:
         return None
-    return Fraction(int(table["co_movement"]), int(table["y_ss"])) * int(exposure)
+    return Fraction(table["co_movement"]) / Fraction(table["y_ss"]) * int(exposure)
 
 
 # ---------- 渲染：CSV / Markdown ----------
